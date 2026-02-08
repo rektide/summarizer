@@ -1,22 +1,329 @@
-we want to update a `doc/discovery/plan.opus.md` markdown file, exploring this topic:
+# Summarizer Implementation Discovery
 
-an implementation of the @README.md file.
+## Tech Stack Review
 
-elaboration might include:
+### opencode (archived → Crush)
+**What it is:** A Go-based terminal AI assistant for software development, providing a TUI (Terminal User Interface) for interacting with AI models. Built with Bubble Tea (Charm's TUI framework).
 
-- overview of relevant tech systems involved
-- different features and capabilities of the topic
-- file structure review of the topic
-- write-ups on different api surfaces available
-- examples of use
-- options and alternatives
-- discussion questions
-- decision points
+**Known for:**
+- Interactive terminal-based AI coding assistance
+- Multi-provider support (OpenAI, Anthropic, Gemini, AWS Bedrock, Groq, Azure, OpenRouter, GitHub Copilot)
+- Session management with SQLite persistence
+- MCP (Model Context Protocol) integration
+- LSP (Language Server Protocol) integration
+- File change tracking and tool execution capabilities
+- Auto-compact feature (automatic session summarization at 95% context usage)
 
-as you go, collect observations and findings in a narrative fashion, by creating markdown headers marked `# journal - <subtopic>` to talk to sub-topics of research, investigation or findings you explored. keep a log as you go of what you've done by adding these journal sections. talk to the direction of the original investigation, and summarize findings and provide links to reference materials / files.
+**Status:** The opencode project has been **archived** and continued under [charmbracelet/crush](https://github.com/charmbracelet/crush) by the original author and Charm team.
 
-if we are researching an existing tech product, start by launching an agent to review the tech stack, and have it build an initial tech stack review in the markdown file. have it include brief descriptions of what those tools are for, and what they are known for.
+### Crush (successor to opencode)
+**What it is:** The continued development of opencode, now maintained by Charm (charmbracelet). Same core architecture but with ongoing development.
 
-directories may have some relevant context, in INDEX.md files. please read these before getting started on the topic to have some background on what we are looking at and what the broader problem-space has.
+**Key differences from opencode:**
+- Uses `crush run` for non-interactive mode (vs `opencode -p`)
+- Enhanced agent coordination with `AgentCoordinator`
+- Custom session ID formats for agent tools (`messageID$$toolCallID`)
+- More refined context injection via `context_paths`
 
-reference material: there ought be an existing git checkout of any pertinent projects in .test-agent/ subdirectory for the project, which can be used to see how libraries work. if the checkout is missing please download it.
+### Node.js / TypeScript
+The summarizer project is designed as a TypeScript/Node.js application that will orchestrate AI summarization tasks. Key considerations:
+
+- **Runtime**: Node.js with TypeScript (using direct .ts execution)
+- **No dedicated SDK**: Neither opencode nor Crush exposes a TypeScript/JavaScript SDK
+- **Integration approach**: Must use subprocess spawning (`child_process`) or MCP protocol
+
+### SQLite
+Both opencode and Crush use SQLite for:
+- Session persistence
+- Message storage
+- Token usage tracking
+- File change history
+
+Database location: `.opencode/opencode.db` (or equivalent for Crush)
+
+### Other Dependencies
+- **Bubble Tea**: TUI framework from Charm
+- **Cobra**: CLI framework
+- **Viper**: Configuration management
+- **goose**: Database migrations
+- **MCP (Model Context Protocol)**: Tool integration protocol
+
+---
+
+# journal - opencode exploration
+
+## Initial Investigation
+
+Cloned opencode from https://github.com/opencode-ai/opencode to `.test-agent/opencode/`.
+
+**Key finding:** The [README.md](file:///home/rektide/src/summarizer/.test-agent/opencode/README.md#L1-L12) immediately reveals the project is **archived** and has moved to [charmbracelet/crush](https://github.com/charmbracelet/crush). This is critical for the summarizer implementation - we should target Crush rather than the archived opencode.
+
+## Architecture Analysis
+
+Explored the internal package structure at [internal/](file:///home/rektide/src/summarizer/.test-agent/opencode/internal):
+- `app/` - Application lifecycle and core orchestration
+- `session/` - Session management
+- `message/` - Message handling and content types
+- `llm/agent/` - Agent implementation
+- `llm/prompt/` - System prompt construction
+- `llm/tools/` - Tool definitions (bash, file, grep, etc.)
+- `config/` - Configuration loading from `.opencode.json`
+
+## Session Management Deep Dive
+
+From [internal/session/session.go](file:///home/rektide/src/summarizer/.test-agent/opencode/internal/session/session.go#L12-L34):
+
+```go
+type Session struct {
+    ID               string
+    ParentSessionID  string
+    Title            string
+    MessageCount     int64
+    PromptTokens     int64
+    CompletionTokens int64
+    SummaryMessageID string
+    Cost             float64
+    CreatedAt        int64
+    UpdatedAt        int64
+}
+
+type Service interface {
+    Create(ctx context.Context, title string) (Session, error)
+    CreateTitleSession(ctx context.Context, parentSessionID string) (Session, error)
+    CreateTaskSession(ctx context.Context, toolCallID, parentSessionID, title string) (Session, error)
+    Get(ctx context.Context, id string) (Session, error)
+    List(ctx context.Context) ([]Session, error)
+    Save(ctx context.Context, session Session) (Session, error)
+    Delete(ctx context.Context, id string) error
+}
+```
+
+**Session ID formats:**
+- Default: UUID generated by `uuid.New().String()`
+- Title sessions: `"title-" + parentSessionID`
+- Task sessions: Custom `toolCallID` passed in (Crush uses `messageID$$toolCallID`)
+
+**Key insight for summarizer:** The `CreateTaskSession` method accepts a custom `toolCallID` as the session ID. This could potentially be used to create sessions with our desired `summary[project]-[...paths]-<[re-]>[version-number]` format, though this requires **Go-level integration**.
+
+## Non-Interactive Mode
+
+From [cmd/root.go](file:///home/rektide/src/summarizer/.test-agent/opencode/cmd/root.go#L43-L47):
+
+```go
+// Run a single non-interactive prompt
+opencode -p "Explain the use of context in Go"
+
+// Run with JSON output format
+opencode -p "Explain the use of context in Go" -f json
+```
+
+And [internal/app/app.go](file:///home/rektide/src/summarizer/.test-agent/opencode/internal/app/app.go#L99-L161) shows `RunNonInteractive`:
+
+```go
+func (a *App) RunNonInteractive(ctx context.Context, prompt string, outputFormat string, quiet bool) error {
+    // Creates session with title "Non-interactive: <prompt>"
+    sess, err := a.Sessions.Create(ctx, title)
+    
+    // Auto-approves all permissions for this session
+    a.Permissions.AutoApproveSession(sess.ID)
+    
+    // Runs the coder agent
+    done, err := a.CoderAgent.Run(ctx, sess.ID, prompt)
+    
+    // Waits for result and outputs
+    result := <-done
+    fmt.Println(format.FormatOutput(content, outputFormat))
+}
+```
+
+**For summarizer integration:** This is the primary interface. We can spawn `opencode -p "..." -f json` from Node.js and capture the output.
+
+## Context/Prompt Injection
+
+From [internal/llm/prompt/prompt.go](file:///home/rektide/src/summarizer/.test-agent/opencode/internal/llm/prompt/prompt.go#L15-L39):
+
+```go
+func GetAgentPrompt(agentName config.AgentName, provider models.ModelProvider) string {
+    // Base prompt (from coder.go, summarizer.go, etc.)
+    basePrompt := CoderPrompt(provider)
+    
+    // Adds project-specific context from files
+    contextContent := getContextFromPaths()
+    if contextContent != "" {
+        return fmt.Sprintf("%s\n\n# Project-Specific Context\n%s", basePrompt, contextContent)
+    }
+    return basePrompt
+}
+```
+
+From [internal/config/config.go](file:///home/rektide/src/summarizer/.test-agent/opencode/internal/config/config.go#L108-L120), default context paths:
+
+```go
+var defaultContextPaths = []string{
+    ".github/copilot-instructions.md",
+    ".cursorrules",
+    ".cursor/rules/",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "opencode.md",
+    "opencode.local.md",
+    // ... etc
+}
+```
+
+**For summarizer:** We can create project-specific instruction files (e.g., `opencode.md` or use `contextPaths` config) to inject summarization instructions.
+
+## Agent Run Flow
+
+From [internal/llm/agent/agent.go](file:///home/rektide/src/summarizer/.test-agent/opencode/internal/llm/agent/agent.go#L198-L231):
+
+```go
+func (a *agent) Run(ctx context.Context, sessionID string, content string, attachments ...message.Attachment) (<-chan AgentEvent, error) {
+    // Returns channel of AgentEvents
+    events := make(chan AgentEvent)
+    
+    // Creates cancellable context
+    genCtx, cancel := context.WithCancel(ctx)
+    a.activeRequests.Store(sessionID, cancel)
+    
+    go func() {
+        result := a.processGeneration(genCtx, sessionID, content, attachmentParts)
+        a.Publish(pubsub.CreatedEvent, result)
+        events <- result
+    }()
+    return events, nil
+}
+```
+
+## Crush Findings (from DeepWiki)
+
+Key findings about the successor project:
+
+1. **No TypeScript/JavaScript SDK** - Crush is purely a Go CLI application
+2. **Non-interactive mode**: `crush run "prompt"` (not `-p` flag)
+3. **Session ID formats**: UUID by default, `messageID$$toolCallID` for agent tools
+4. **Context injection**: Via `context_paths` config option
+5. **Output streaming**: Writes to stdout, can be captured programmatically
+
+## Integration Approaches for Summarizer
+
+### Option 1: Subprocess Spawning (Recommended)
+```typescript
+import { spawn } from 'node:child_process'
+
+async function summarize(filepath: string, extraContext?: string[]): Promise<string> {
+    const prompt = `Summarize the file at ${filepath}`
+    const proc = spawn('crush', ['run', prompt], {
+        stdio: ['ignore', 'pipe', 'pipe']
+    })
+    
+    // Capture stdout
+    let output = ''
+    for await (const chunk of proc.stdout) {
+        output += chunk
+    }
+    return output
+}
+```
+
+**Limitations:**
+- Cannot specify custom session IDs (UUIDs are generated internally)
+- Limited control over session persistence/retrieval
+- Each invocation creates a new session
+
+### Option 2: MCP Server Bridge
+Create a Node.js MCP server that:
+- Wraps summarization logic
+- Communicates with Crush via stdio MCP protocol
+- Could potentially manage session naming externally
+
+### Option 3: Direct SQLite Access (Not Recommended)
+Access the `.opencode/opencode.db` database directly to:
+- Read/write sessions with custom IDs
+- Query message history
+
+**Risks:** Database schema changes, migration compatibility, concurrent access issues.
+
+### Option 4: Fork/Extend Crush (Highest Effort)
+Fork Crush and:
+- Add API for custom session IDs
+- Expose programmatic Go API
+- Potentially add JSON-RPC or HTTP API
+
+## Custom Session ID Challenge
+
+The README mentions wanting session IDs like `summary[project]-[...paths]-<[re-]>[version-number]`.
+
+**Current reality:**
+- opencode/Crush generates UUIDs internally
+- `CreateTaskSession` accepts custom ID but is internal Go API
+- No CLI flag to specify session ID
+
+**Workarounds:**
+1. Use session **title** to encode the naming (titles are strings, searchable)
+2. Maintain external mapping: `sessionName -> UUID`
+3. Post-process: Query sessions by title pattern to correlate
+
+## Output Formats
+
+opencode supports `--output-format` / `-f`:
+- `text` (default): Plain text response
+- `json`: JSON formatted output
+
+From [internal/format/format.go](file:///home/rektide/src/summarizer/.test-agent/opencode/internal/format/format.go):
+```go
+type Format string
+const (
+    Text Format = "text"
+    JSON Format = "json"
+)
+```
+
+---
+
+# Summary of Findings
+
+## What Works for Summarizer
+
+1. **Non-interactive mode** (`opencode -p` / `crush run`) is the primary integration point
+2. **Context injection** via `contextPaths` config or instruction files
+3. **JSON output** for structured parsing
+4. **SQLite persistence** for session history (if needed)
+
+## Gaps and Limitations
+
+1. **No TypeScript SDK** - Must use subprocess spawning
+2. **No custom session IDs** - UUIDs only via CLI
+3. **No programmatic API** - Go only, not exposed as library
+4. **Session isolation** - Each CLI run creates independent session
+
+## Recommended Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│                    summarizer (Node.js)                  │
+├─────────────────────────────────────────────────────────┤
+│  - File tree walker                                      │
+│  - Provider abstraction (OpencodeMarkdownSummary, etc.) │
+│  - Session name → UUID mapping (external DB/file)       │
+│  - INDEX.md generation                                   │
+└──────────────────────┬──────────────────────────────────┘
+                       │
+                       │ subprocess spawn
+                       ▼
+┌─────────────────────────────────────────────────────────┐
+│                  crush run "prompt"                      │
+├─────────────────────────────────────────────────────────┤
+│  - Context from .opencode.json contextPaths             │
+│  - System prompt includes project instructions          │
+│  - Tool execution (file read, etc.)                     │
+│  - Streaming response → stdout                          │
+└─────────────────────────────────────────────────────────┘
+```
+
+## Decision Points
+
+1. **Target opencode or Crush?** → Crush (opencode is archived)
+2. **Subprocess vs MCP?** → Subprocess (simpler, MCP adds complexity)
+3. **Session ID handling?** → External mapping with titles for correlation
+4. **Re-summarization context?** → Inject previous INDEX.md content in prompt
