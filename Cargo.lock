@@ -550,6 +550,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "summarizer-example-multiproject"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "summarizer-acp",
+ "tokio",
+]
+
+[[package]]
 name = "summarizer-opencode"
 version = "0.1.0"
 dependencies = [

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/summarizer-acp",
     "crates/summarizer-opencode",
+    "crates/summarizer-example-multiproject",
 ]
 
 [workspace.package]

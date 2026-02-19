@@ -1,0 +1,11 @@
+[package]
+name = "summarizer-example-multiproject"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-client-protocol.workspace = true
+tokio.workspace = true
+summarizer-acp = { path = "../summarizer-acp" }
+anyhow.workspace = true
