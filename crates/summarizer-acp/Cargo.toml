@@ -1,0 +1,13 @@
+[package]
+name = "summarizer-acp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-client-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true

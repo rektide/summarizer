@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/summarizer-acp",
+    "crates/summarizer-opencode",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+
+[workspace.dependencies]
+agent-client-protocol = "0.9"
+tokio = { version = "1", features = ["full", "process"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+async-trait = "0.1"
+anyhow = "1"
+thiserror = "2"

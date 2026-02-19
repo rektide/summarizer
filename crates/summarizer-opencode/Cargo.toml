@@ -1,0 +1,17 @@
+[package]
+name = "summarizer-opencode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-client-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true
+summarizer-acp = { path = "../summarizer-acp" }
+
+[[bin]]
+name = "summarizer"
+path = "src/main.rs"
