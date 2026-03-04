@@ -555,8 +555,9 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
- "summarizer-acp",
+ "async-trait",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

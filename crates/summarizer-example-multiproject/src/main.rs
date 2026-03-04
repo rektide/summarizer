@@ -1,7 +1,10 @@
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
 
 use agent_client_protocol as acp;
-use summarizer_acp::{AgentConnection, AgentProcess, SummarizerClient};
+use tokio::sync::Mutex;
+use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
@@ -25,24 +28,41 @@ async fn main() -> anyhow::Result<()> {
 
     println!("Spawning opencode acp...");
 
-    let client = SummarizerClient::new();
-    let mut connection = AgentConnection::new(client.clone());
+    let mut child = tokio::process::Command::new("opencode")
+        .args(["acp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
 
-    let process = AgentProcess::opencode_acp();
-    let handle = process.spawn()?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+
+    let client = ExampleClient::new();
 
     let local_set = tokio::task::LocalSet::new();
-
+    
     local_set
         .run_until(async move {
-            connection.connect(handle, |fut| {
-                tokio::task::spawn_local(fut);
-            })?;
+            let (conn, handle_io) = acp::ClientSideConnection::new(
+                client.clone(),
+                stdin.compat_write(),
+                stdout.compat(),
+                |fut| {
+                    tokio::task::spawn_local(fut);
+                },
+            );
 
-            connection.initialize().await?;
+            tokio::task::spawn_local(handle_io);
 
-            let conn = connection.as_conn()?;
+            println!("Initializing connection...");
+            
             use acp::Agent;
+            conn.initialize(acp::InitializeRequest::new(acp::ProtocolVersion::V1))
+                .await?;
+
+            println!("Connection initialized!");
 
             println!("\n=== Creating session for {} ===", dir1.display());
             let session1 = conn.new_session(acp::NewSessionRequest::new(dir1.clone())).await?;
@@ -84,10 +104,121 @@ async fn main() -> anyhow::Result<()> {
             println!("\n=== Summary for {} ===", dir2.display());
             println!("{}", response2);
 
+            drop(child);
             Ok::<(), anyhow::Error>(())
         })
         .await?;
 
     println!("\n=== Done ===");
     Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct ExampleClient {
+    response_buffer: Arc<Mutex<String>>,
+}
+
+impl ExampleClient {
+    fn new() -> Self {
+        Self {
+            response_buffer: Arc::new(Mutex::new(String::new())),
+        }
+    }
+
+    async fn take_response(&self) -> String {
+        let mut buffer = self.response_buffer.lock().await;
+        std::mem::take(&mut *buffer)
+    }
+
+    async fn clear_buffer(&self) {
+        let mut buffer = self.response_buffer.lock().await;
+        buffer.clear();
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl acp::Client for ExampleClient {
+    async fn request_permission(
+        &self,
+        _args: acp::RequestPermissionRequest,
+    ) -> acp::Result<acp::RequestPermissionResponse> {
+        Ok(acp::RequestPermissionResponse::new(
+            acp::RequestPermissionOutcome::Selected(acp::SelectedPermissionOutcome::new("once")),
+        ))
+    }
+
+    async fn session_notification(&self, args: acp::SessionNotification) -> acp::Result<()> {
+        match args.update {
+            acp::SessionUpdate::AgentMessageChunk(acp::ContentChunk { content, .. }) => {
+                let text = match content {
+                    acp::ContentBlock::Text(text_content) => text_content.text,
+                    acp::ContentBlock::Image(_) => "<image>".into(),
+                    acp::ContentBlock::Audio(_) => "<audio>".into(),
+                    acp::ContentBlock::ResourceLink(resource_link) => resource_link.uri,
+                    _ => "<unknown content>".into(),
+                };
+                let mut buffer = self.response_buffer.lock().await;
+                buffer.push_str(&text);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn write_text_file(
+        &self,
+        _args: acp::WriteTextFileRequest,
+    ) -> acp::Result<acp::WriteTextFileResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn read_text_file(
+        &self,
+        _args: acp::ReadTextFileRequest,
+    ) -> acp::Result<acp::ReadTextFileResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn create_terminal(
+        &self,
+        _args: acp::CreateTerminalRequest,
+    ) -> acp::Result<acp::CreateTerminalResponse, acp::Error> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn terminal_output(
+        &self,
+        _args: acp::TerminalOutputRequest,
+    ) -> acp::Result<acp::TerminalOutputResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn release_terminal(
+        &self,
+        _args: acp::ReleaseTerminalRequest,
+    ) -> acp::Result<acp::ReleaseTerminalResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn wait_for_terminal_exit(
+        &self,
+        _args: acp::WaitForTerminalExitRequest,
+    ) -> acp::Result<acp::WaitForTerminalExitResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn kill_terminal_command(
+        &self,
+        _args: acp::KillTerminalCommandRequest,
+    ) -> acp::Result<acp::KillTerminalCommandResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn ext_method(&self, _args: acp::ExtRequest) -> acp::Result<acp::ExtResponse> {
+        Err(acp::Error::method_not_found())
+    }
+
+    async fn ext_notification(&self, _args: acp::ExtNotification) -> acp::Result<()> {
+        Err(acp::Error::method_not_found())
+    }
 }
